@@ -7,7 +7,9 @@
 (define-constant ERR_INVALID_RATING (err u105))
 (define-constant ERR_PAPER_NOT_ACTIVE (err u106))
 (define-constant ERR_SELF_REVIEW (err u107))
-
+(define-constant ERR_INVALID_QUALITY_VOTE (err u108))
+(define-constant ERR_CANNOT_VOTE_OWN_REVIEW (err u109))
+(define-constant ERR_ALREADY_VOTED_ON_REVIEW (err u110))
 (define-fungible-token review-token)
 
 (define-data-var next-paper-id uint u1)
@@ -242,4 +244,89 @@
 
 (define-read-only (get-next-review-id)
   (var-get next-review-id)
+)
+
+(define-map review-quality-votes
+  { review-id: uint, voter: principal }
+  { vote: uint, timestamp: uint }
+)
+
+(define-map review-quality-scores
+  { review-id: uint }
+  { 
+    total-votes: uint,
+    total-score: uint,
+    average-quality: uint,
+    helpful-votes: uint
+  }
+)
+
+(define-public (vote-review-quality (review-id uint) (quality-vote uint))
+  (let
+    (
+      (voter tx-sender)
+      (review (unwrap! (map-get? reviews { review-id: review-id }) ERR_REVIEW_NOT_FOUND))
+      (current-quality (default-to 
+        { total-votes: u0, total-score: u0, average-quality: u0, helpful-votes: u0 }
+        (map-get? review-quality-scores { review-id: review-id })))
+    )
+    (asserts! (and (>= quality-vote u1) (<= quality-vote u5)) ERR_INVALID_QUALITY_VOTE)
+    (asserts! (not (is-eq voter (get reviewer review))) ERR_CANNOT_VOTE_OWN_REVIEW)
+    (asserts! (is-none (map-get? review-quality-votes { review-id: review-id, voter: voter })) ERR_ALREADY_VOTED_ON_REVIEW)
+    
+    (map-set review-quality-votes
+      { review-id: review-id, voter: voter }
+      { vote: quality-vote, timestamp: stacks-block-height }
+    )
+    
+    (let
+      (
+        (new-total-votes (+ (get total-votes current-quality) u1))
+        (new-total-score (+ (get total-score current-quality) quality-vote))
+        (new-average (/ new-total-score new-total-votes))
+        (new-helpful-votes (if (>= quality-vote u4) 
+          (+ (get helpful-votes current-quality) u1) 
+          (get helpful-votes current-quality)))
+      )
+      (map-set review-quality-scores
+        { review-id: review-id }
+        {
+          total-votes: new-total-votes,
+          total-score: new-total-score,
+          average-quality: new-average,
+          helpful-votes: new-helpful-votes
+        }
+      )
+      
+      (let
+        (
+          (reviewer (get reviewer review))
+          (current-stats (default-to 
+            { total-reviews: u0, total-earned: u0, reputation-score: u0 }
+            (map-get? reviewer-stats { reviewer: reviewer })))
+          (quality-bonus (if (>= quality-vote u4) u5 u0))
+        )
+        (map-set reviewer-stats
+          { reviewer: reviewer }
+          (merge current-stats
+            { reputation-score: (+ (get reputation-score current-stats) quality-bonus) }
+          )
+        )
+      )
+    )
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-review-quality (review-id uint))
+  (map-get? review-quality-scores { review-id: review-id })
+)
+
+(define-read-only (get-quality-vote (review-id uint) (voter principal))
+  (map-get? review-quality-votes { review-id: review-id, voter: voter })
+)
+
+(define-read-only (has-voted-on-review (review-id uint) (voter principal))
+  (is-some (map-get? review-quality-votes { review-id: review-id, voter: voter }))
 )
