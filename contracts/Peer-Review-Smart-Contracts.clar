@@ -330,3 +330,140 @@
 (define-read-only (has-voted-on-review (review-id uint) (voter principal))
   (is-some (map-get? review-quality-votes { review-id: review-id, voter: voter }))
 )
+
+(define-map paper-milestones
+  { paper-id: uint }
+  { 
+    required-reviews: uint,
+    milestone-reward: uint,
+    completed: bool,
+    completion-timestamp: uint
+  }
+)
+
+(define-map milestone-achievements
+  { paper-id: uint }
+  { 
+    achieved: bool,
+    achievement-block: uint,
+    bonus-distributed: bool
+  }
+)
+
+(define-public (set-paper-milestone (paper-id uint) (required-reviews uint) (milestone-reward uint))
+  (let
+    (
+      (paper (unwrap! (map-get? papers { paper-id: paper-id }) ERR_PAPER_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get author paper)) ERR_NOT_AUTHORIZED)
+    (asserts! (is-eq (get status paper) "active") ERR_PAPER_NOT_ACTIVE)
+    (asserts! (>= (get reward-pool paper) milestone-reward) ERR_INSUFFICIENT_BALANCE)
+    (asserts! (>= required-reviews u1) ERR_INVALID_RATING)
+    
+    (map-set paper-milestones
+      { paper-id: paper-id }
+      {
+        required-reviews: required-reviews,
+        milestone-reward: milestone-reward,
+        completed: false,
+        completion-timestamp: u0
+      }
+    )
+    
+    (map-set papers
+      { paper-id: paper-id }
+      (merge paper { reward-pool: (- (get reward-pool paper) milestone-reward) })
+    )
+    
+    (ok true)
+  )
+)
+
+(define-private (check-milestone-completion (paper-id uint))
+  (let
+    (
+      (paper (map-get? papers { paper-id: paper-id }))
+      (milestone (map-get? paper-milestones { paper-id: paper-id }))
+    )
+    (match paper
+      paper-data
+      (match milestone
+        milestone-data
+        (if (and 
+              (>= (get review-count paper-data) (get required-reviews milestone-data))
+              (not (get completed milestone-data)))
+          (begin
+            (map-set paper-milestones
+              { paper-id: paper-id }
+              (merge milestone-data { 
+                completed: true, 
+                completion-timestamp: stacks-block-height 
+              })
+            )
+            (map-set milestone-achievements
+              { paper-id: paper-id }
+              { 
+                achieved: true, 
+                achievement-block: stacks-block-height,
+                bonus-distributed: false
+              }
+            )
+            true
+          )
+          true
+        )
+        true
+      )
+      true
+    )
+  )
+)
+
+(define-public (claim-milestone-bonus (paper-id uint))
+  (let
+    (
+      (paper (unwrap! (map-get? papers { paper-id: paper-id }) ERR_PAPER_NOT_FOUND))
+      (milestone (unwrap! (map-get? paper-milestones { paper-id: paper-id }) ERR_PAPER_NOT_FOUND))
+      (achievement (unwrap! (map-get? milestone-achievements { paper-id: paper-id }) ERR_PAPER_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get author paper)) ERR_NOT_AUTHORIZED)
+    (asserts! (get completed milestone) ERR_PAPER_NOT_ACTIVE)
+    (asserts! (not (get bonus-distributed achievement)) ERR_ALREADY_REVIEWED)
+  
+    (try! (ft-mint? review-token (get milestone-reward milestone) (get author paper)))
+    
+    (map-set milestone-achievements
+      { paper-id: paper-id }
+      (merge achievement { bonus-distributed: true })
+    )
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-paper-milestone (paper-id uint))
+  (map-get? paper-milestones { paper-id: paper-id })
+)
+
+(define-read-only (get-milestone-progress (paper-id uint))
+  (let
+    (
+      (paper (map-get? papers { paper-id: paper-id }))
+      (milestone (map-get? paper-milestones { paper-id: paper-id }))
+    )
+    (match paper
+      paper-data
+      (match milestone
+        milestone-data
+        (some {
+          current-reviews: (get review-count paper-data),
+          required-reviews: (get required-reviews milestone-data),
+          progress-percentage: (/ (* (get review-count paper-data) u100) (get required-reviews milestone-data)),
+          completed: (get completed milestone-data)
+        })
+        none
+      )
+      none
+    )
+  )
+)
